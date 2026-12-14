@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Contactless Vital Signs Monitor</title>
+    <!-- Chart.js Library -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f7f6; color: #333; text-align: center; padding: 20px; }
+        h1 { color: #2c3e50; }
+        .controls { margin: 20px 0; }
+        button { padding: 12px 24px; font-size: 16px; background-color: #3498db; color: white; border: none; border-radius: 5px; cursor: pointer; transition: background 0.3s; }
+        button:hover { background-color: #2980b9; }
+        button:disabled { background-color: #bdc3c7; cursor: not-allowed; }
+        
+        .metrics-container { display: flex; justify-content: center; gap: 20px; margin-bottom: 30px; flex-wrap: wrap; }
+        .metric-card { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); min-width: 150px; }
+        .metric-card h3 { margin: 0 0 10px 0; font-size: 16px; color: #7f8c8d; }
+        .metric-card .value { font-size: 36px; font-weight: bold; color: #2c3e50; }
+        .metric-card .unit { font-size: 14px; color: #95a5a6; }
+        
+        .chart-container { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); max-width: 900px; margin: 0 auto; height: 400px; }
+        #status { margin-top: 15px; font-weight: bold; color: #e74c3c; }
+        .connected { color: #27ae60 !important; }
+    </style>
+</head>
+<body>
+
+    <h1>🫀 Contactless Vital Signs Monitor</h1>
+    
+    <div class="controls">
+        <button id="connectBtn">🔌 Connect to ESP32-CAM</button>
+        <button id="resetBtn" style="background-color: #e74c3c; margin-left: 10px;">🔄 Reset ESP32</button>
+        <p id="status">Status: Disconnected</p>
+    </div>
+
+    <div class="metrics-container">
+        <div class="metric-card">
+            <h3>CHROM Heart Rate</h3>
+            <span class="value" id="chromHr">--</span>
+            <span class="unit">BPM</span>
+        </div>
+        <div class="metric-card">
+            <h3>Green Channel HR</h3>
+            <span class="value" id="greenHr">--</span>
+            <span class="unit">BPM</span>
+        </div>
+        <div class="metric-card">
+            <h3>Signal Quality (SQI)</h3>
+            <span class="value" id="sqi">--</span>
+            <span class="unit">/ 1.00</span>
+        </div>
+    </div>
+
+    <div class="chart-container">
+        <canvas id="hrChart"></canvas>
+    </div>
+
+    <script>
+        let port;
+        let reader;
+        let keepReading = false;
+        let chart;
+
+        // Initialize Chart.js
+        const ctx = document.getElementById('hrChart').getContext('2d');
+        chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [
+                    {
+                        label: 'CHROM HR (BPM)',
+                        borderColor: '#e74c3c',
+                        backgroundColor: 'rgba(231, 76, 60, 0.1)',
+                        data: [],
+                        tension: 0.4,
+                        pointRadius: 2
+                    },
+                    {
+                        label: 'Green HR (BPM)',
+                        borderColor: '#2ecc71',
+                        backgroundColor: 'rgba(46, 204, 113, 0.1)',
+                        data: [],
+                        tension: 0.4,
+                        pointRadius: 2
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 0 }, // Disable animation for real-time performance
+                scales: {
+                    x: { title: { display: true, text: 'Time (Samples)' }, grid: { display: false } },
+                    y: { title: { display: true, text: 'Heart Rate (BPM)' }, min: 40, max: 180 }
+                }
+            }
+        });
+
+        document.getElementById('connectBtn').addEventListener('click', async () => {
+            if ("serial" in navigator) {
+                try {
+                    port = await navigator.serial.requestPort();
+                    await port.open({ baudRate: 115200 });
+                    
+                    document.getElementById('connectBtn').disabled = true;
+                    document.getElementById('connectBtn').innerText = "✅ Connected";
+                    const statusEl = document.getElementById('status');
+                    statusEl.innerText = "Status: Receiving live data...";
+                    statusEl.classList.add('connected');
+                    
+                    keepReading = true;
+                    readSerialData();
+                } catch (err) {
+                    console.error("Error connecting to serial port:", err);
+                    document.getElementById('status').innerText = "Error: " + err.message;
+                }
+            } else {
+                alert("Web Serial API not supported. Please use Google Chrome or Microsoft Edge.");
+            }
+        });
+
+        async function readSerialData() {
+            const textDecoder = new TextDecoderStream();
+            const readableStreamClosed = port.readable.pipeTo(textDecoder.writable);
+            reader = textDecoder.readable.getReader();
+            let buffer = "";
+
+            try {
+                while (keepReading) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    
+                    buffer += value;
+                    let lines = buffer.split('\n');
+                    buffer = lines.pop(); // Keep incomplete line in buffer
+
+                    for (const line of lines) {
+                        parseAndDisplay(line.trim());
+                    }
+                }
+            } catch (error) {
+                console.error("Read error:", error);
+            } finally {
+                reader.releaseLock();
+            }
+        }
+
+           document.getElementById('resetBtn').addEventListener('click', async () => {
+       if (port) {
+           await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+           await new Promise(r => setTimeout(r, 100));
+           await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+           document.getElementById('status').innerText = "Status: ESP32 Resetting...";
+           setTimeout(() => { document.getElementById('status').innerText = "Status: Receiving live data..."; }, 3000);
+       }
+   });
+
+        function parseAndDisplay(line) {
+            // Expected format: CHROM_HR:72.5,SQI:0.85 | GREEN_HR:73.1
+            const regex = /CHROM_HR:([\d.]+),SQI:([\d.]+)\s*\|\s*GREEN_HR:([\d.]+)/;
+            const match = line.match(regex);
+
+            if (match) {
+                const chromHr = parseFloat(match[1]);
+                const sqi = parseFloat(match[2]);
+                const greenHr = parseFloat(match[3]);
+
+                // Update Numerical Values
+                document.getElementById('chromHr').innerText = chromHr.toFixed(1);
+                document.getElementById('greenHr').innerText = greenHr.toFixed(1);
+                document.getElementById('sqi').innerText = sqi.toFixed(2);
+
+                // Color-code SQI
+                const sqiEl = document.getElementById('sqi');
+                if (sqi >= 0.6) sqiEl.style.color = "#27ae60"; // Green
+                else if (sqi >= 0.4) sqiEl.style.color = "#f39c12"; // Orange
+                else sqiEl.style.color = "#e74c3c"; // Red
+
+                // Update Graph (Keep last 50 data points)
+                const now = new Date().toLocaleTimeString();
+                if (chart.data.labels.length > 50) {
+                    chart.data.labels.shift();
+                    chart.data.datasets[0].data.shift();
+                    chart.data.datasets[1].data.shift();
+                }
+                
+                chart.data.labels.push(now);
+                chart.data.datasets[0].data.push(chromHr);
+                chart.data.datasets[1].data.push(greenHr);
+                chart.update();
+            }
+        }
+    </script>
+</body>
+</html>
